@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: `secret scan` and the guard missed passwords and keys in the forms notes use most: `**Password:** `, `password for staging: `, `pwd:`, `DB_PWD=`, `AWS_SECRET_ACCESS_KEY=`, `Bearer `, and in Russian `ПАРОЛЬ:`, `пароль от стенда: `, `пароль ` with no separator, `токен бота: `, `ключ API: `, `секрет: `. Memory written before may hold such values: run `memory-3layer secret scan`.
+- `secret scan` knows more GitLab token prefixes, temporary AWS keys and Google API keys.
+- The name of a variable (`password = MY_DB_PASS_2`) is no longer taken for a password.
+
 ## v7.1.2 — 2026-11-02 — Shorter SESSION.md, fewer needless questions
 
 - Rotation keeps one line per archive file in `SESSION.md` instead of a stub per arc, and folds existing stubs at the next `/memory rotate`.

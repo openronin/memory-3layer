@@ -43,13 +43,25 @@ store_value() {
 
 # --- detection ---------------------------------------------------------------
 
-KV_KEYS='[Pp]ass(word|wd|phrase)?|PASS(WORD|WD)?|[Пп]ароль|[Tt]oken|TOKEN|[Тт]окен|[Ss]ecret|SECRET|[Aa]pi[_-]?[Kk]ey|API[_-]?KEY'
+# Every form is matched with `grep -i` in the C locale, which folds ASCII only and reads
+# bytes. So Cyrillic letters are listed in pairs, never in a bracket.
+RU_PASS='(П|п)(А|а)(Р|р)(О|о)(Л|л)(Ь|ь|Я|я|И|и|Е|е|Ю|ю)?((М|м)(И|и)?)?'
+RU_API='(К|к)(Л|л)(Ю|ю)(Ч|ч)[[:space:]]+((Д|д)(О|о)(С|с)(Т|т)(У|у)(П|п)(А|а)|api)|api[ -]?(К|к)(Л|л)(Ю|ю)(Ч|ч)'
+RU_KEYS="$RU_PASS|(Т|т)(О|о)(К|к)(Е|е)(Н|н)|(С|с)(Е|е)(К|к)(Р|р)(Е|е)(Т|т)|$RU_API"
+KV_KEYS="pass(word|wd|phrase)?|pwd|token|secret|api[_-]?key|(secret|access)[_-]?key|$RU_KEYS"
+# Between a key and its value: quotes and markdown (**Password:** `...`) around the separator.
+SEP="[\"'\`*]{0,3}[[:space:]]*[:=][\"'\`*]{0,3}[[:space:]]*[\"'\`*]{0,3}"
+VAL="[^[:space:]\"'\`*,;)][^[:space:]\"'\`,;)]{7,}"
+# One to three words between a key and the separator: "password for staging: ...".
+GAP='([[:space:]]+[^[:space:]:=,;|]+){1,3}'
 
 is_placeholder() {
   local v="$1" low
   low=$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')
   case "$v" in '<'*|'$'*|'{'*|'%'*|'['*|'('*|secret://*|*'('*|*'$'*|*'{{'*|*'->'*|/*|./*|~/*) return 0 ;; esac
   case "$low" in *xxx*|*'***'*|*'...'*|*'…'*|*example*|*changeme*|*placeholder*|*redacted*|*your*|*dummy*|*sample*) return 0 ;; esac
+  # The name of a variable that holds the value: MY_DB_PASS_2.
+  [[ "$v" =~ ^[A-Z0-9]+(_[A-Z0-9]+)+$ ]] && return 0
   return 1
 }
 
@@ -59,9 +71,27 @@ looks_random() {
   [[ "$1" =~ [0-9] || ( "$1" =~ [a-z] && "$1" =~ [A-Z] ) ]]
 }
 
-kv_value() {
-  # Strip "key<sep><quote>" from a key=value match, leaving the value.
-  printf '%s' "$1" | sed -E 's/^[^:=]*[:=][[:space:]]*["'"'"'`]?//'
+looks_password() {
+  # For forms that ordinary prose takes too: the value needs a digit and a letter and
+  # must not be a path, a date, a ticket or a commit.
+  local v="$1"
+  [[ "$v" =~ [0-9] && "$v" =~ [A-Za-z] ]] || return 1
+  case "$v" in */*|*\\*) return 1 ;; esac
+  [[ "$v" =~ ^[0-9]{4}-[0-9]{2} || "$v" =~ ^[A-Z]+-[0-9]+$ || "$v" =~ ^[0-9a-f]{7,12}$ || "$v" =~ ^[0-9a-f]{40}$ ]] && return 1
+  return 0
+}
+
+looks_password_strict() {
+  # The loosest forms: mixed case or a special character as well.
+  local special='[!#%&?~^]'
+  looks_password "$1" && [[ "$1" =~ $special || ( "$1" =~ [a-z] && "$1" =~ [A-Z] ) ]]
+}
+
+bare_value() {
+  # Sets V to the value without the quotes and markdown before it and a closing ** after it.
+  # No subshell here and in the checks above: prose about passwords matches a lot.
+  local rest=$'[![:space:]"\'`*]*'
+  V=${1#"${1%%$rest}"}; V=${V%'**'}
 }
 
 url_value() {
@@ -71,17 +101,20 @@ url_value() {
 
 # find_secrets: read text on stdin, emit "line<TAB>kind<TAB>value".
 # Internal only: every public command must drop the value before printing.
-find_secrets() {
-  local text kind re m ln raw v
+find_secrets() { all_findings | awk '!seen[$0]++'; }
+
+all_findings() {
+  local text kind re m ln raw v V form from check
   text=$(cat; printf x); text=${text%x}
   local -a kinds=(
     'anthropic|sk-ant-[A-Za-z0-9_-]{20,}'
     'openai|sk-(proj-)?[A-Za-z0-9_-]{32,}'
-    'gitlab|glpat-[A-Za-z0-9_-]{16,}'
+    'gitlab|gl(pat|dt|rt|rtr|cbt|ptt|ft|soat|agent|oas)-[A-Za-z0-9_-]{16,}([.][A-Za-z0-9_-]+)*'
     'github|gh[pousr]_[A-Za-z0-9]{30,}'
     'github|github_pat_[A-Za-z0-9_]{30,}'
     'slack|xox[abprs]-[A-Za-z0-9-]{10,}'
-    'aws|AKIA[0-9A-Z]{16}'
+    'aws|(AKIA|ASIA)[0-9A-Z]{16}'
+    'google|AIza[A-Za-z0-9_-]{35}'
     'jwt|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'
     'private-key|-----BEGIN [A-Z ]*PRIVATE KEY-----'
   )
@@ -96,13 +129,23 @@ find_secrets() {
     v=$(url_value "$raw")
     is_placeholder "$v" || printf '%s\t%s\t%s\n' "$ln" url-password "$v"
   done < <(printf '%s' "$text" | grep -nEoa '[a-zA-Z][a-zA-Z0-9+.-]*://[^:/@[:space:]]*:[^/@[:space:]]{3,}@' || true)
-  while IFS=: read -r ln raw; do
-    [[ -n "$ln" ]] || continue
-    v=$(kv_value "$raw")
-    is_placeholder "$v" && continue
-    looks_random "$v" || continue
-    printf '%s\t%s\t%s\n' "$ln" key-value "$v"
-  done < <(printf '%s' "$text" | grep -nEoa "($KV_KEYS)[\"'\`]?[[:space:]]*[:=][[:space:]]*[\"'\`]?[^[:space:]\"'\`,;)]{8,}" || true)
+  # <where the value starts>|<check>|<regex>
+  local -a forms=(
+    "separator|looks_random|($KV_KEYS)$SEP$VAL"
+    "separator|looks_password|($RU_KEYS)$GAP$SEP$VAL"
+    "separator|looks_password_strict|(password|passwd)$GAP$SEP$VAL"
+    "space|looks_password_strict|$RU_PASS($GAP)?[[:space:]]+(-|–|—)[[:space:]]+[\"'\`*]{0,3}$VAL"
+    "space|looks_password_strict|$RU_PASS[[:space:]]+[\"'\`*]{0,3}$VAL"
+    "space|looks_random|bearer[[:space:]]+[A-Za-z0-9._~+/-]{20,}=*"
+  )
+  for form in "${forms[@]}"; do
+    from=${form%%|*}; form=${form#*|}; check=${form%%|*}; re=${form#*|}
+    while IFS=: read -r ln raw; do
+      [[ -n "$ln" ]] || continue
+      if [[ "$from" == space ]]; then bare_value "${raw##*[[:space:]]}"; else bare_value "${raw#*[:=]}"; fi
+      "$check" "$V" && ! is_placeholder "$V" && printf '%s\t%s\t%s\n' "$ln" key-value "$V"
+    done < <(printf '%s' "$text" | LC_ALL=C grep -nEoia -- "$re" || true)
+  done
 }
 
 # scan_text: findings with lines carrying the ignore mark removed.

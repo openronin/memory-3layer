@@ -63,6 +63,71 @@ ok "no false positives" "$(ms scan "$M/b.md")" ""
 printf 'password: %s secret-scan:ignore\n' "$PW" > "$M/c.md"
 ok "ignore mark" "$(ms scan "$M/c.md")" ""
 
+# --- scan: the forms notes really use ---
+SP="Qwe""rty#2031"; HX="a8f5f167f44f4964e6c9""98dee827110c"
+# found <text>: how many findings a one-line file gives
+found() { printf '%s\n' "$1" > "$M/one.md"; ms scan "$M/one.md" | grep -c 'one.md:1	'; }
+while IFS= read -r l; do
+  l=${l//SP/$SP}; l=${l//HX/$HX}
+  ok "found: ${l%%[Qa][w8]*}" "$(found "$l")" 1
+done <<'X'
+pwd: SP
+DB_PWD=SP
+MYSQL_PWD='SP'
+**Password:** `SP`
+password for staging: SP
+ПАРОЛЬ: SP
+**Пароль:** `SP`
+**Пароль: SP**
+Пароль от стенда: SP
+пароли: SP
+пароль от базы - SP
+пароль SP
+токен бота: HX
+секрет: HX
+ключ API: HX
+API-ключ: HX
+ключ доступа: HX
+AWS_SECRET_ACCESS_KEY=HX
+client_secret_key: HX
+Authorization: Bearer HX
+first token="short", then password: SP
+X
+for l in "glrt-$HX" "gldt-$HX" "glpat-$HX.01.a1b2c3d" "ASIA""ABCDEFGHIJKLMNOP" "AIza""SyA1234567890abcdefghijklmnopqrstuv"; do
+  ok "found: ${l%%[-S]*}" "$(found "$l")" 1
+done
+ok "found in the C locale" "$(printf 'Пароль от стенда: %s\n' "$SP" > "$M/one.md"; LC_ALL=C ms scan "$M/one.md" | wc -l | tr -d ' ')" 1
+
+while IFS= read -r l; do ok "prose: $l" "$(found "$l")" 0; done <<'X'
+password = MY_DB_PASS_2
+pwd: /home/user/project1
+password policy: at least 12 characters
+password reset endpoint: v2.reset_token
+password hashing algorithm: PBKDF2-HMAC-SHA256
+password docs: docs/setup/Password2.md
+bearer authentication is required
+token usage today: 1200000 input
+пароль меняется раз в 90 дней
+Пароль от стенда: спросить у дежурного
+пароль: secret://db
+пароль от 2031-12-25 больше не действует
+пароль - docs/setup/Password2.md
+пароль в задаче PROJ-1234
+пароль в коммите: a8f5f167
+пароль хранится как bcrypt - см. ADR-0012
+токен бота: в переменной BOT_TOKEN_2
+токенов в сессии: 20000
+X
+
+# adopt must take the value and nothing around it
+for l in 'Пароль от стенда: `V` (old)' '**Пароль: V**' 'пароль V' 'пароль от базы - "V"' 'Authorization: Bearer V' 'password for staging: V'; do
+  v=$HX; case "$l" in *Bearer*) ;; *) v=$SP ;; esac
+  printf '%s\n' "${l/V/$v}" > "$M/one.md"; rm -f "$T/store/form"
+  ms adopt "$M/one.md:1" form >/dev/null
+  ok "adopt: $l" "$(cat "$T/store/form" 2>/dev/null) $(cat "$M/one.md")" "$v ${l/V/secret://form}"
+done
+rm -f "$M/one.md" "$T/store/form"
+
 # --- adopt ---
 printf 'line one %s and again %s\nsecond line\n' "$GH" "$GH" > "$M/d.md"
 ms adopt "$M/d.md:1" gh-token >/dev/null
@@ -86,6 +151,7 @@ ok "guard blocks Edit to .claude-docs" "$(g Edit "$(J file_path /r/.claude-docs/
 ok "guard allows removing a secret" "$(g Edit "$(J file_path "$M/SESSION.md" old_string "$GH" new_string secret://x)")" 0
 ok "guard allows a reference" "$(g Write "$(J file_path "$M/SESSION.md" content 'use secret://db')")" 0
 ok "guard covers the memory home" "$(g Write "$(J file_path "$T/data/projects/a/notes.md" content "$GH")")" 2
+ok "guard blocks a password in prose" "$(g Write "$(J file_path "$M/SESSION.md" content "Пароль от стенда: $SP")")" 2
 ok "guard ignores non-memory paths" "$(g Write "$(J file_path /r/src/app.env content "$GH")")" 0
 ok "guard blocks Bash redirect to memory" "$(g Bash "$(J command "echo $GH >> $M/SESSION.md")")" 2
 ok "guard allows reading memory" "$(g Bash "$(J command "grep $GH $M/SESSION.md")")" 0
